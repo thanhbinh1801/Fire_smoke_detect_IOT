@@ -378,7 +378,7 @@
         </section>
 
         <!-- 2. Điều khiển Servo & Bơm chữa cháy -->
-        <section class="panel">
+        <section class="panel" {% if identity.role != 'admin' %}hidden style="display:none"{% endif %}>
           <div class="panel-header">
             <span>Điều khiển Servo &amp; Bơm nước</span>
           </div>
