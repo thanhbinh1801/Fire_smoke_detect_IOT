@@ -11,13 +11,13 @@
       "bundleIdentifier": "com.iot.firesmokedetector",
       "infoPlist": {
         "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoads": true
+          "NSAllowsArbitraryLoads": false
         }
       }
     },
     "android": {
       "package": "com.iot.firesmokedetector",
-      "usesCleartextTraffic": true
+      "usesCleartextTraffic": false
     }
   }
 }

@@ -1,0 +1,11 @@
+# LAN HTTPS. Set FIRE_IOT_ADDRESS to the Pi's stable IP or a resolvable hostname.
+# Install/trust Caddy's root CA on every dashboard/mobile client.
+{$FIRE_IOT_ADDRESS:fire-iot.local} {
+    tls internal
+    reverse_proxy 127.0.0.1:5000 {
+        # Overwrite forwarded client identity; never accept it from a caller.
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto https
+        flush_interval -1
+    }
+}

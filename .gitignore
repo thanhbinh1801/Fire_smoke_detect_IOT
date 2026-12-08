@@ -9,6 +9,7 @@ env/
 venv/
 ENV/
 .env
+data/auth.sqlite3*
 
 # Snapshots & Data
 data/snapshots/

@@ -20,13 +20,13 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { WebView } from "react-native-webview";
 
 const STORAGE_KEY_SERVER_URL = "@fire_iot_server_url";
-const DEFAULT_SERVER_URL = "http://192.168.5.216:5000";
+const DEFAULT_SERVER_URL = "https://fire-iot.local";
 
 function normalizeUrl(raw) {
   let clean = (raw || "").trim().replace(/\/+$/, "");
   if (!clean) return DEFAULT_SERVER_URL;
   if (!/^https?:\/\//i.test(clean)) {
-    clean = "http://" + clean;
+    clean = "https://" + clean;
   }
   return clean;
 }
@@ -36,7 +36,6 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER_URL);
   const [inputUrl, setInputUrl] = useState(DEFAULT_SERVER_URL);
   const [useSnapshotStream, setUseSnapshotStream] = useState(Platform.OS === "web");
-  const [snapshotTick, setSnapshotTick] = useState(Date.now());
   const [fullscreenVideo, setFullscreenVideo] = useState(false);
   const [phoneVibrateEnabled, setPhoneVibrateEnabled] = useState(true);
 
@@ -45,6 +44,60 @@ export default function App() {
   const [actionMessage, setActionMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [busyKey, setBusyKey] = useState(null);
+  const [session, setSession] = useState(null);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [snapshotUri, setSnapshotUri] = useState(null);
+  const isAdmin = session?.role === "admin";
+  const sessionRef = useRef(null);
+  const resetSession = useCallback(() => {
+    sessionRef.current = null;
+    setSession(null); setStatusData(null); setConnected(false);
+    setSnapshotUri(null); setFullscreenVideo(false); setPassword("");
+  }, []);
+  const authenticatedFetch = useCallback(async (path, options = {}) => {
+    const current = sessionRef.current;
+    if (!current) throw new Error("Vui lòng đăng nhập.");
+    const response = await fetch(`${current.serverUrl}${path}`, {
+      ...options, credentials: "omit",
+      headers: { ...options.headers, Authorization: `Bearer ${current.token}` },
+    });
+    if (sessionRef.current !== current) throw new Error("Phiên đã thay đổi.");
+    if (response.status === 401) {
+      resetSession();
+      setErrorMessage("Phiên đã hết hạn. Vui lòng đăng nhập lại.");
+      throw new Error("Phiên đã hết hạn.");
+    }
+    return response;
+  }, [resetSession]);
+  const login = async () => {
+    setBusyKey("login"); setErrorMessage("");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const url = normalizeUrl(inputUrl);
+      if (!/^https:\/\//i.test(url)) throw new Error("Vui lòng dùng địa chỉ HTTPS.");
+      const response = await fetch(`${url}/api/auth/login`, {
+        method: "POST", credentials: "omit", signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({username, password, client: "mobile"}),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Không đăng nhập được.");
+      const current = {...data, serverUrl: url};
+      sessionRef.current = current; setSession(current);
+      setServerUrl(url); setInputUrl(url); setPassword(""); setActiveTab("monitor");
+      try { await AsyncStorage.setItem(STORAGE_KEY_SERVER_URL, url); } catch (_) { /* Optional address cache. */ }
+    } catch (error) { setErrorMessage(error.message); }
+    finally { clearTimeout(timer); setPassword(""); setBusyKey(null); }
+  };
+  const logout = async () => {
+    try {
+      const response = await authenticatedFetch("/api/auth/logout", {method:"POST"});
+      if (!response.ok) throw new Error("Không đăng xuất được. Vui lòng thử lại.");
+      resetSession();
+    } catch (error) { setErrorMessage(error.message); }
+  };
 
   const lastFireVibrationRef = useRef(0);
 
@@ -65,6 +118,9 @@ export default function App() {
 
   const saveServerUrl = async () => {
     const norm = normalizeUrl(inputUrl);
+    if (!/^https:\/\//i.test(norm)) { setErrorMessage("Vui lòng dùng địa chỉ HTTPS."); return; }
+    await logout();
+    if (sessionRef.current) return;
     setServerUrl(norm);
     setInputUrl(norm);
     setErrorMessage("");
@@ -77,17 +133,18 @@ export default function App() {
   };
 
   const fetchStatus = useCallback(async () => {
+    if (!session) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(`${serverUrl}/api/status`, {
+      const res = await authenticatedFetch("/api/status", {
         method: "GET",
         headers: { Accept: "application/json" },
         signal: controller.signal,
       });
-      clearTimeout(timer);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (sessionRef.current !== session) return;
       setStatusData(data);
       setConnected(true);
 
@@ -99,25 +156,48 @@ export default function App() {
         }
       }
     } catch (_err) {
-      setConnected(false);
-    }
-  }, [serverUrl, phoneVibrateEnabled]);
+      if (sessionRef.current === session) setConnected(false);
+    } finally { clearTimeout(timer); }
+  }, [session, phoneVibrateEnabled, authenticatedFetch]);
 
   useEffect(() => {
+    if (!session) return;
     fetchStatus();
     const interval = setInterval(fetchStatus, 1000);
     return () => clearInterval(interval);
-  }, [fetchStatus]);
+  }, [fetchStatus, session]);
 
   useEffect(() => {
-    if (!useSnapshotStream || !connected) return;
-    const timer = setInterval(() => {
-      setSnapshotTick(Date.now());
-    }, 180);
-    return () => clearInterval(timer);
-  }, [useSnapshotStream, connected]);
+    if (!session) return;
+    const delay = Math.max(0, session.expires_at * 1000 - Date.now());
+    const timer = setTimeout(resetSession, delay);
+    return () => clearTimeout(timer);
+  }, [session, resetSession]);
+
+  useEffect(() => {
+    if (!session || !connected || (!useSnapshotStream && Platform.OS !== "web")) return;
+    let cancelled = false, timer;
+    const next = async () => {
+      try {
+        const response = await authenticatedFetch("/api/snapshot");
+        if (response.ok) {
+          const blob = await response.blob();
+          const uri = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result); reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          if (!cancelled) setSnapshotUri(uri);
+        }
+      } catch (_) { /* Status polling reports connection failures. */ }
+      if (!cancelled) timer = setTimeout(next, 250);
+    };
+    next();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [session, useSnapshotStream, connected, authenticatedFetch]);
 
   const sendPost = async (key, path, payload = null) => {
+    if (!isAdmin) { setErrorMessage("Chỉ quản trị viên được thao tác."); return; }
     setBusyKey(key);
     setErrorMessage("");
     setActionMessage("");
@@ -129,7 +209,7 @@ export default function App() {
       if (payload !== null) {
         options.body = JSON.stringify(payload);
       }
-      const res = await fetch(`${serverUrl}${path}`, options);
+      const res = await authenticatedFetch(path, options);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) {
         throw new Error(data.message || `Lỗi HTTP ${res.status}`);
@@ -182,34 +262,48 @@ export default function App() {
     stateSub = `Kiểm tra IP (${serverUrl}) ở tab Cài đặt.`;
   }
 
-  const mjpegHtml = `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-        <style>
-          html, body {
-            margin: 0; padding: 0; width: 100%; height: 100%;
-            background: #070b12; display: flex; align-items: center; justify-content: center;
-            overflow: hidden;
-          }
-          img { width: 100%; height: 100%; object-fit: contain; display: block; }
-        </style>
-      </head>
-      <body>
-        <img src="${serverUrl}/video_feed" alt="Live Stream" />
-      </body>
-    </html>
-  `;
-
   const adjustThreshold = (field, currentVal, delta) => {
     const next = Math.max(0.15, Math.min(0.9, Number((currentVal + delta).toFixed(2))));
     sendPost(field, "/api/settings", { [field]: next });
   };
 
+  if (!session) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="light" />
+        <ScrollView contentContainerStyle={[styles.container, {paddingTop:60}]} keyboardShouldPersistTaps="handled">
+          <View style={styles.card}><View style={styles.cardBody}>
+            <Text style={styles.cardTitle}>Đăng nhập Giám sát cháy IoT</Text>
+            <Text style={styles.ipLabel}>Địa chỉ máy chủ HTTPS</Text>
+            <TextInput style={styles.ipInput} value={inputUrl} onChangeText={setInputUrl}
+              placeholder="https://fire-iot.local" placeholderTextColor="#64748b"
+              autoCapitalize="none" autoCorrect={false} keyboardType="url" editable={!busyKey} />
+            <Text style={styles.ipLabel}>Tên đăng nhập</Text>
+            <TextInput style={styles.ipInput} value={username} onChangeText={setUsername}
+              autoCapitalize="none" autoCorrect={false} autoComplete="username" maxLength={64} editable={!busyKey} />
+            <Text style={styles.ipLabel}>Mật khẩu</Text>
+            <TextInput style={styles.ipInput} value={password} onChangeText={setPassword}
+              secureTextEntry autoComplete="current-password" maxLength={256} editable={!busyKey} />
+            <TouchableOpacity style={styles.btnFull} onPress={login}
+              disabled={Boolean(busyKey) || !username || !password}>
+              <Text style={styles.btnText}>{busyKey ? "Đang đăng nhập…" : "Đăng nhập"}</Text>
+            </TouchableOpacity>
+            {errorMessage ? <Text style={styles.errorMsg}>{errorMessage}</Text> : null}
+          </View></View>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="light" backgroundColor="#0a0f18" />
+      <View style={styles.rowBetween}>
+        <Text style={styles.ipText}>{session.username} · {isAdmin ? "Quản trị viên" : "Người xem"}</Text>
+        <TouchableOpacity onPress={logout} style={styles.modeSwitchBtn}>
+          <Text style={styles.modeSwitchText}>Đăng xuất</Text>
+        </TouchableOpacity>
+      </View>
 
       {/* Header cố định */}
       <View style={styles.header}>
@@ -294,16 +388,17 @@ export default function App() {
 
               <View style={styles.videoBox}>
                 {isRunning ? (
-                  useSnapshotStream ? (
+                  (useSnapshotStream || Platform.OS === "web") ? (
                     <Image
-                      source={{ uri: `${serverUrl}/api/snapshot?t=${snapshotTick}` }}
+                      source={snapshotUri ? {uri:snapshotUri} : undefined}
                       style={styles.videoStream}
                       resizeMode="contain"
                     />
                   ) : (
                     <WebView
-                      originWhitelist={["*"]}
-                      source={{ html: mjpegHtml, baseUrl: serverUrl }}
+                      originWhitelist={[serverUrl]}
+                      onShouldStartLoadWithRequest={request => request.url.startsWith(`${serverUrl}/`)}
+                      source={{uri: `${serverUrl}/camera-view`, headers: {Authorization: `Bearer ${session.token}`}}}
                       style={styles.videoStream}
                       scrollEnabled={false}
                       bounces={false}
@@ -356,7 +451,7 @@ export default function App() {
                 <View style={styles.grid3}>
                   <TouchableOpacity
                     style={styles.btn}
-                    disabled={busyKey !== null}
+                    disabled={!isAdmin || busyKey !== null}
                     onPress={() =>
                       sendPost("servo-left", "/api/servo", { action: "left" })
                     }
@@ -365,7 +460,7 @@ export default function App() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.btn}
-                    disabled={busyKey !== null}
+                    disabled={!isAdmin || busyKey !== null}
                     onPress={() =>
                       sendPost("servo-center", "/api/servo", { action: "center" })
                     }
@@ -374,7 +469,7 @@ export default function App() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.btn}
-                    disabled={busyKey !== null}
+                    disabled={!isAdmin || busyKey !== null}
                     onPress={() =>
                       sendPost("servo-right", "/api/servo", { action: "right" })
                     }
@@ -397,7 +492,7 @@ export default function App() {
                           styles.presetBtn,
                           isSelected && styles.presetBtnActive,
                         ]}
-                        disabled={busyKey !== null}
+                        disabled={!isAdmin || busyKey !== null}
                         onPress={() =>
                           sendPost(`servo-${deg}`, "/api/servo", {
                             action: "set",
@@ -438,7 +533,7 @@ export default function App() {
               <View style={styles.cardBody}>
                 <TouchableOpacity
                   style={[styles.btnFull, autoArmed && styles.btnActiveGreen]}
-                  disabled={busyKey !== null}
+                  disabled={!isAdmin || busyKey !== null}
                   onPress={() =>
                     sendPost("pump-arm", "/api/pump/arm", { armed: !autoArmed })
                   }
@@ -458,7 +553,7 @@ export default function App() {
                 <View style={styles.grid2}>
                   <TouchableOpacity
                     style={[styles.btn, styles.btnPrimary]}
-                    disabled={busyKey !== null}
+                    disabled={!isAdmin || busyKey !== null}
                     onPress={() => sendPost("pump-on", "/api/pump", { action: "on" })}
                   >
                     <Text style={styles.btnPrimaryText}>💦 Phun Nước Ngay</Text>
@@ -466,7 +561,7 @@ export default function App() {
 
                   <TouchableOpacity
                     style={[styles.btn, styles.btnDanger]}
-                    disabled={busyKey !== null}
+                    disabled={!isAdmin || busyKey !== null}
                     onPress={() =>
                       sendPost("pump-stop", "/api/pump", { action: "stop" })
                     }
@@ -494,7 +589,7 @@ export default function App() {
               <Text style={styles.cardTitle}>
                 Nhật ký Phát hiện Lửa & Khói ({historyList.length})
               </Text>
-              {historyList.length > 0 && (
+              {isAdmin && historyList.length > 0 && (
                 <TouchableOpacity
                   style={styles.modeSwitchBtn}
                   onPress={() => sendPost("clear-history", "/api/history/clear")}
@@ -570,6 +665,7 @@ export default function App() {
                   <View style={styles.stepperRow}>
                     <TouchableOpacity
                       style={styles.stepperBtn}
+                      disabled={!isAdmin}
                       onPress={() =>
                         adjustThreshold(
                           "fire_confidence_threshold",
@@ -588,6 +684,7 @@ export default function App() {
                     </Text>
                     <TouchableOpacity
                       style={styles.stepperBtn}
+                      disabled={!isAdmin}
                       onPress={() =>
                         adjustThreshold(
                           "fire_confidence_threshold",
@@ -613,6 +710,7 @@ export default function App() {
                   <View style={styles.stepperRow}>
                     <TouchableOpacity
                       style={styles.stepperBtn}
+                      disabled={!isAdmin}
                       onPress={() =>
                         adjustThreshold(
                           "smoke_confidence_threshold",
@@ -631,6 +729,7 @@ export default function App() {
                     </Text>
                     <TouchableOpacity
                       style={styles.stepperBtn}
+                      disabled={!isAdmin}
                       onPress={() =>
                         adjustThreshold(
                           "smoke_confidence_threshold",
@@ -656,6 +755,7 @@ export default function App() {
                     </Text>
                   </View>
                   <Switch
+                    disabled={!isAdmin}
                     value={Boolean(aiSettings.roi_zoom_enabled ?? true)}
                     onValueChange={(val) =>
                       sendPost("roi-zoom", "/api/settings", {
@@ -686,6 +786,7 @@ export default function App() {
                     </Text>
                   </View>
                   <Switch
+                    disabled={!isAdmin}
                     value={Boolean(aiSettings.enable_clahe)}
                     onValueChange={(val) =>
                       sendPost("clahe", "/api/settings", { enable_clahe: val })
@@ -706,6 +807,7 @@ export default function App() {
                     </Text>
                   </View>
                   <Switch
+                    disabled={!isAdmin}
                     value={Boolean(aiSettings.auto_wb)}
                     onValueChange={(val) =>
                       sendPost("auto-wb", "/api/settings", { auto_wb: val })
@@ -726,6 +828,7 @@ export default function App() {
                     </Text>
                   </View>
                   <Switch
+                    disabled={!isAdmin}
                     value={Boolean(aiSettings.sharpen)}
                     onValueChange={(val) =>
                       sendPost("sharpen", "/api/settings", { sharpen: val })
@@ -752,6 +855,7 @@ export default function App() {
                     return (
                       <TouchableOpacity
                         key={g}
+                      disabled={!isAdmin}
                         style={[
                           styles.presetBtn,
                           activeG && styles.presetBtnActive,
@@ -789,7 +893,7 @@ export default function App() {
                     style={styles.ipInput}
                     value={inputUrl}
                     onChangeText={setInputUrl}
-                    placeholder="http://192.168.5.216:5000"
+                    placeholder="https://fire-iot.local"
                     placeholderTextColor="#64748b"
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -807,7 +911,7 @@ export default function App() {
 
                 <TouchableOpacity
                   style={styles.btnFull}
-                  disabled={busyKey !== null}
+                  disabled={!isAdmin || busyKey !== null}
                   onPress={() => sendPost("telegram-test", "/api/telegram/test")}
                 >
                   <Text style={styles.btnText}>
@@ -849,16 +953,20 @@ export default function App() {
             </TouchableOpacity>
           </View>
           <View style={{ flex: 1, backgroundColor: "#000" }}>
-            {isRunning && (
+            {isRunning && (Platform.OS === "web" || useSnapshotStream ? (
+              <Image source={snapshotUri ? {uri:snapshotUri} : undefined}
+                resizeMode="contain" style={{flex:1}} />
+            ) : (
               <WebView
-                originWhitelist={["*"]}
-                source={{ html: mjpegHtml, baseUrl: serverUrl }}
+                originWhitelist={[serverUrl]}
+                      onShouldStartLoadWithRequest={request => request.url.startsWith(`${serverUrl}/`)}
+                source={{uri: `${serverUrl}/camera-view`, headers: {Authorization: `Bearer ${session.token}`}}}
                 style={{ flex: 1, backgroundColor: "#000" }}
                 scrollEnabled={false}
               />
-            )}
+            ))}
           </View>
-          <View style={styles.fullscreenControls}>
+          <View style={styles.fullscreenControls} pointerEvents={isAdmin ? "auto" : "none"}>
             <TouchableOpacity
               style={styles.btn}
               onPress={() => sendPost("servo-left", "/api/servo", { action: "left" })}

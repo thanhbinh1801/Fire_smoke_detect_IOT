@@ -316,6 +316,8 @@
         <span>Hệ thống Giám sát Lửa &amp; Khói IoT</span>
       </div>
       <div class="topbar-status">
+        <span>{{ identity.username }} · {{ 'Quản trị viên' if identity.role == 'admin' else 'Người xem' }}</span>
+        <button class="btn" id="logout" type="button">Đăng xuất</button>
         <div class="connection" id="actuator-mode">Đang xác định chế độ GPIO...</div>
         <div class="connection">
           <span class="dot" id="connection-dot"></span>
@@ -441,6 +443,33 @@
   </div>
 
   <script>
+    const isAdmin = {{ (identity.role == 'admin') | tojson }};
+    const csrfToken = {{ identity.csrf | tojson }};
+    async function authFetch(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) {
+        headers.set('X-CSRF-Token', csrfToken);
+      }
+      const response = await fetch(url, {...options, headers});
+      if (response.status === 401) window.location.replace('/login');
+      return response;
+    }
+    document.getElementById('logout').addEventListener('click', async () => {
+      try {
+        const response = await authFetch('/api/auth/logout', {method:'POST'});
+        if (response.ok || response.status === 401) {
+          document.getElementById('video').removeAttribute('src');
+          window.location.replace('/login');
+        } else { document.getElementById('error').textContent = 'Không đăng xuất được. Vui lòng thử lại.'; }
+      } catch { document.getElementById('error').textContent = 'Mất kết nối. Vui lòng thử đăng xuất lại.'; }
+    });
+    function enforceRole() {
+      if (isAdmin) return;
+      document.querySelectorAll('button:not(#logout), input, select, textarea').forEach(el => {
+        el.disabled = true;
+        el.title = 'Chỉ quản trị viên được điều khiển và thay đổi cấu hình.';
+      });
+    }
     const $ = (id) => document.getElementById(id);
     const statusLabels = {
       running: ["An toàn", "Không phát hiện lửa."],
@@ -534,7 +563,7 @@
       if (refreshInProgress) return;
       refreshInProgress = true;
       try {
-        const res = await fetch("/api/status", { cache: "no-store" });
+        const res = await authFetch("/api/status", { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         updateView(await res.json());
         connected = true;
@@ -552,9 +581,10 @@
     }
 
     async function postJson(url, body, button, onError) {
+      if (!isAdmin) return null;
       if (button) button.disabled = true;
       try {
-        const res = await fetch(url, {
+        const res = await authFetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body)
@@ -601,7 +631,7 @@
       label.dataset.busy = "1";
       label.textContent = "Đang gửi Telegram...";
       try {
-        const res = await fetch("/api/telegram/test", { method: "POST" });
+        const res = await authFetch("/api/telegram/test", { method: "POST" });
         const result = await res.json();
         if (!res.ok || !result.ok) throw new Error(result.message || "Không gửi được Telegram.");
         setText($("state-copy"), result.message);
@@ -619,7 +649,7 @@
       const btn = $("restart");
       btn.disabled = true;
       try {
-        const res = await fetch("/api/restart", { method: "POST" });
+        const res = await authFetch("/api/restart", { method: "POST" });
         if (!res.ok) throw new Error("Không thể khởi động lại.");
         setTimeout(() => {
           $("video").src = `/video_feed?t=${Date.now()}`;
@@ -636,6 +666,7 @@
       $("video-placeholder").hidden = true;
     });
 
+    enforceRole();
     refresh();
     setInterval(refresh, 1000);
   </script>

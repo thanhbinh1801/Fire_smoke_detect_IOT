@@ -9,7 +9,6 @@ Module gửi thông báo cảnh báo Lửa & Khói qua Telegram Bot.
 import json
 import logging
 import os
-import re
 import threading
 import time
 import urllib.error
@@ -60,15 +59,6 @@ class TelegramNotifier:
             "updated_at": 0.0,
         }
 
-        if self.enabled and self.bot_token and not self.chat_id:
-            detected_id = self.auto_detect_chat_id()
-            if detected_id:
-                self.chat_id = detected_id
-                self._save_chat_id_to_config(detected_id)
-                print(
-                    f"[Telegram] Đã tự động nhận diện và lưu TELEGRAM_CHAT_ID = {self.chat_id} từ tin nhắn /start!"
-                )
-
         if self.is_configured:
             print(
                 f"[Telegram] Đã bật thông báo Telegram (Chat ID: {self.chat_id} | "
@@ -76,8 +66,8 @@ class TelegramNotifier:
             )
         elif self.enabled:
             print(
-                "[Telegram] Chưa có TELEGRAM_CHAT_ID. Hãy nhắn '/start' vào bot trên Telegram "
-                "hoặc điền TELEGRAM_CHAT_ID trong config.py."
+                "[Telegram] Điền TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID trong .env. "
+                "Bot không tự liên kết với người nhắn đến."
             )
 
         if self.enabled and self.bot_token and start_listener:
@@ -92,33 +82,22 @@ class TelegramNotifier:
     def is_configured(self) -> bool:
         return bool(self.enabled and self.bot_token and self.chat_id)
 
-    def _save_chat_id_to_config(self, chat_id: str):
-        """Tự động điền TELEGRAM_CHAT_ID vào file .env (hoặc config.py) nếu đang để trống."""
-        os.environ["TELEGRAM_CHAT_ID"] = str(chat_id)
-        config.TELEGRAM_CHAT_ID = str(chat_id)
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        env_path = os.path.join(base_dir, ".env")
-        try:
-            if os.path.exists(env_path):
-                with open(env_path, "r", encoding="utf-8") as f:
-                    env_content = f.read()
-                new_env, count = re.subn(
-                    r"^(TELEGRAM_CHAT_ID\s*=\s*).*$",
-                    f"\\g<1>{chat_id}",
-                    env_content,
-                    count=1,
-                    flags=re.MULTILINE,
-                )
-                if count == 0:
-                    new_env = env_content.rstrip() + f"\nTELEGRAM_CHAT_ID={chat_id}\n"
-                with open(env_path, "w", encoding="utf-8") as f:
-                    f.write(new_env)
-                return
-        except Exception as error:
-            logger.debug("Không tự lưu được TELEGRAM_CHAT_ID vào .env: %s", error)
+    def _handle_command(self, incoming_id: str, text: str):
+        """Fail closed: only the configured chat may request runtime information."""
+        if not self.chat_id or str(incoming_id) != self.chat_id:
+            return
+        command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
+        if command in ("/start", "/id"):
+            self._send_text_message(
+                "Bot giám sát đã kết nối. /status: trạng thái; /photo: ảnh camera.",
+                target_chat_id=self.chat_id)
+        elif command == "/status":
+            self._handle_status_command(self.chat_id)
+        elif command in ("/photo", "/snap", "/anh"):
+            self._handle_photo_command(self.chat_id)
 
     def _bot_command_listener(self):
-        """Lắng nghe lệnh /start hoặc /id trên Telegram để tự động trả lời Chat ID cho người dùng."""
+        """Receive commands; authorize the configured chat before handling them."""
         while self.enabled and self.bot_token:
             try:
                 offset_param = (
@@ -145,26 +124,7 @@ class TelegramNotifier:
                     if incoming_id is None:
                         continue
                     incoming_id_str = str(incoming_id)
-                    if not self.chat_id:
-                        self.chat_id = incoming_id_str
-                        self._save_chat_id_to_config(incoming_id_str)
-                        print(
-                            f"[Telegram] Đã tự động nhận diện và lưu TELEGRAM_CHAT_ID = {self.chat_id}"
-                        )
-                    if text.startswith("/start") or text.startswith("/id"):
-                        reply = (
-                            "👋 Xin chào! Bot giám sát Lửa & Khói IoT đã kết nối.\n"
-                            f"🆔 Chat ID của bạn là: {incoming_id_str}\n"
-                            "✅ Hệ thống sẽ tự động gửi ảnh cảnh báo khi phát hiện Lửa hoặc Khói.\n\n"
-                            "📌 Các lệnh điều khiển từ xa:\n"
-                            "• /status — Xem trạng thái hệ thống & FPS hiện tại\n"
-                            "• /photo — Chụp và gửi ảnh camera ngay lập tức"
-                        )
-                        self._send_text_message(reply, target_chat_id=incoming_id_str)
-                    elif text.startswith("/status"):
-                        self._handle_status_command(incoming_id_str)
-                    elif text.startswith("/photo") or text.startswith("/snap") or text.startswith("/anh"):
-                        self._handle_photo_command(incoming_id_str)
+                    self._handle_command(incoming_id_str, text)
             except Exception:
                 time.sleep(5.0)
 
@@ -259,40 +219,6 @@ class TelegramNotifier:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         return data.get("result") or {}
 
-    def auto_detect_chat_id(self, poll_timeout: int = 2) -> str:
-        """Tự động lấy chat_id mới nhất từ API getUpdates khi người dùng đã nhắn /start cho bot."""
-        if not self.bot_token:
-            return ""
-        url = f"https://api.telegram.org/bot{self.bot_token}/getUpdates?timeout={int(poll_timeout)}"
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "EmberFireSmokeIoT/1.0"},
-            method="GET",
-        )
-        try:
-            with urllib.request.urlopen(
-                req, timeout=max(self.timeout, poll_timeout + 5)
-            ) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            results = data.get("result") or []
-            for item in reversed(results):
-                for key in (
-                    "message",
-                    "edited_message",
-                    "channel_post",
-                    "my_chat_member",
-                    "chat_member",
-                ):
-                    obj = item.get(key)
-                    if isinstance(obj, dict):
-                        chat = obj.get("chat") or obj.get("from") or {}
-                        chat_id = chat.get("id")
-                        if chat_id is not None:
-                            return str(chat_id)
-        except Exception as error:
-            print(f"[Telegram] Lỗi khi gọi getUpdates: {error}")
-        return ""
-
     def get_status(self) -> dict:
         with self._lock:
             return {
@@ -315,13 +241,6 @@ class TelegramNotifier:
         event_type: "fire" hoặc "smoke"
         Trả về True nếu bắt đầu gửi, False nếu bị bỏ qua do cooldown hoặc chưa cấu hình.
         """
-        if self.enabled and self.bot_token and not self.chat_id:
-            detected_id = self.auto_detect_chat_id()
-            if detected_id:
-                self.chat_id = detected_id
-                print(
-                    f"[Telegram] Đã tự động nhận diện TELEGRAM_CHAT_ID = {self.chat_id}!"
-                )
         if not self.is_configured or frame is None:
             return False
 
@@ -505,14 +424,10 @@ class TelegramNotifier:
 
     def send_test(self, frame=None, detections=None, fps=None, ai_fps=None):
         """Gửi tin nhắn/ảnh kiểm tra kết nối Telegram ngay lập tức."""
-        if self.bot_token and not self.chat_id:
-            detected_id = self.auto_detect_chat_id()
-            if detected_id:
-                self.chat_id = detected_id
         if not self.bot_token or not self.chat_id:
             return (
                 False,
-                "Chưa có TELEGRAM_CHAT_ID. Hãy nhắn '/start' cho bot trên Telegram rồi bấm lại!",
+                "Điền TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID trong .env rồi khởi động lại.",
             )
         try:
             timestamp_str = time.strftime("%H:%M:%S - %d/%m/%Y")
@@ -567,17 +482,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     if not notifier.chat_id:
-        print(
-            f"\n>>> HÃY MỞ TELEGRAM VÀ NHẮN 1 TIN BẤT KỲ (ví dụ: 'hi' hoặc '/start') VÀO BOT @{bot_username} <<<"
-        )
-        print("Đang chờ tin nhắn của bạn trên Telegram (tối đa 60 giây)...")
-        for _ in range(4):
-            detected = notifier.auto_detect_chat_id(poll_timeout=15)
-            if detected:
-                notifier.chat_id = detected
-                notifier._save_chat_id_to_config(detected)
-                print(f"[THÀNH CÔNG] Đã nhận được Chat ID: {detected} (đã tự động lưu vào config.py!)")
-                break
+        print('Set TELEGRAM_CHAT_ID in .env before starting the bot.')
+        sys.exit(1)
 
     ok, msg = notifier.send_test()
     print(f"[{'OK' if ok else 'LỖI'}] {msg}")

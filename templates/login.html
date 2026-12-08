@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Đăng nhập · Giám sát cháy IoT</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; padding:24px;
+      background:#101722; color:#edf2fa; font:16px system-ui,sans-serif; }
+    main { width:100%; max-width:420px; padding:32px; background:#1a2535; border-radius:16px; }
+    h1 { font-size:24px; margin-top:0; } p { color:#b9c6d8; line-height:1.5; }
+    label { display:block; margin-top:20px; }
+    input,button { width:100%; padding:12px; margin-top:8px; font:inherit; border-radius:8px; }
+    input { border:1px solid #526079; background:#101722; color:white; }
+    button { margin-top:24px; border:0; background:#80b5ff; color:#101722; cursor:pointer; }
+    button:disabled { opacity:.5; } #error { color:#ffaaaa; }
+  </style>
+</head>
+<body><main>
+  <h1>Giám sát Lửa &amp; Khói IoT</h1>
+  <p>Đăng nhập để xem camera và truy cập hệ thống.</p>
+  <form id="login-form">
+    <label for="username">Tên đăng nhập</label>
+    <input id="username" name="username" autocomplete="username" maxlength="64" required autofocus>
+    <label for="password">Mật khẩu</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+    <button id="submit" type="submit">Đăng nhập</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <script>
+    document.getElementById('login-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = document.getElementById('submit');
+      const error = document.getElementById('error');
+      button.disabled = true; error.textContent = '';
+      try {
+        const response = await fetch('/api/auth/login', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({username:document.getElementById('username').value,
+            password:document.getElementById('password').value})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || 'Không đăng nhập được.');
+        window.location.replace('/');
+      } catch (err) { error.textContent = err.message; }
+      finally { document.getElementById('password').value = ''; button.disabled = false; }
+    });
+  </script>
+</main></body>
+</html>

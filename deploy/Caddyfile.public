@@ -1,0 +1,8 @@
+# Use a real domain pointing to this host. Caddy obtains a public certificate.
+{$FIRE_IOT_ADDRESS} {
+    reverse_proxy 127.0.0.1:5000 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto https
+        flush_interval -1
+    }
+}

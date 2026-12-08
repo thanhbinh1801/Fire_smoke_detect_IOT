@@ -8,7 +8,7 @@ import threading
 import time
 
 import cv2
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, Response, g, jsonify, render_template, request
 
 import config
 import display
@@ -16,6 +16,7 @@ from actuators import CameraServo, NozzleServo, WaterPump
 from aiming import NozzleController, number
 from notifier import TelegramNotifier
 from preprocessing import FramePreprocessor
+from security import AuthStore, install_security
 
 logger = logging.getLogger(__name__)
 
@@ -667,9 +668,11 @@ class FireMonitor:
                 )
 
 
-def create_app(monitor=None):
+def create_app(monitor=None, auth_store=None):
     app = Flask(__name__)
     app.config["JSON_AS_ASCII"] = False
+    install_security(app, auth_store if auth_store is not None else AuthStore(
+        config.AUTH_DB_PATH, config.AUTH_SESSION_SECONDS))
     app.monitor = monitor if monitor is not None else FireMonitor()
 
     @app.after_request
@@ -683,21 +686,45 @@ def create_app(monitor=None):
         if request_origin and request_origin in allowed_origins:
             response.headers["Access-Control-Allow-Origin"] = request_origin
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSRF-Token"
+            response.headers["Access-Control-Allow-Credentials"] = "true"
             response.headers.add("Vary", "Origin")
         return response
 
     @app.get("/")
     def index():
-        return render_template("index.html")
+        return render_template("index.html", identity=g.identity)
 
     @app.get("/video_feed")
     def video_feed():
+        token = g.auth_token
+
+        def authorized_stream():
+            # Close an already open stream on logout, expiry or account revocation.
+            for frame in app.monitor.stream():
+                if app.auth_store.resolve(token) is None:
+                    return
+                yield frame
+
         return Response(
-            app.monitor.stream(),
+            authorized_stream(),
             mimetype="multipart/x-mixed-replace; boundary=frame",
             headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
         )
+
+    @app.get("/camera-view")
+    def camera_view():
+        # Native WebView sends bearer headers on its navigation only. Its same-site
+        # image uses this HttpOnly cookie; no credentials ever appear in a URL.
+        response = Response(
+            '<!doctype html><html><head><meta name="viewport" content="width=device-width">'
+            '<style>body{margin:0;background:#070b12}img{width:100%;height:100vh;object-fit:contain}'
+            '</style></head><body><img src="/video_feed" alt="Camera"></body></html>',
+            mimetype="text/html")
+        response.set_cookie("fire_session", g.auth_token,
+                            max_age=max(0, int(g.identity["expires"] - app.auth_store.clock())),
+                            httponly=True, secure=app.config["AUTH_REQUIRE_HTTPS"], samesite="Strict")
+        return response
 
     @app.get("/api/snapshot")
     def snapshot():
@@ -805,6 +832,8 @@ def create_app(monitor=None):
 
 
 def main():
+    if config.AUTH_ALLOW_HTTP and config.WEB_HOST not in ("127.0.0.1", "::1", "localhost"):
+        raise SystemExit("HTTP development mode must bind to 127.0.0.1 only.")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

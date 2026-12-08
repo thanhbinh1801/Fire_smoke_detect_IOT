@@ -101,4 +101,5 @@
   }
   el('nozzle-settings-save').addEventListener('click', () => save(true));
   el('nozzle-save').addEventListener('click', () => save(false));
+  if (typeof enforceRole === 'function') enforceRole();
 })();

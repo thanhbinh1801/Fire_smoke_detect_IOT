@@ -108,12 +108,22 @@ Các thiết lập chính (giá trị trong `.env` được ưu tiên):
 
 ## Chạy giao diện web
 
+Hệ thống yêu cầu đăng nhập. Tạo tài khoản tại máy chủ, mật khẩu được nhập ẩn
+và phải dài ít nhất 6 ký tự; không có tài khoản hoặc mật khẩu mặc định:
+
 ```bash
 source venv/bin/activate
-python web_server.py
+python security.py set-user admin --role admin
+python security.py set-user user --role viewer
+python serve.py
 ```
 
-Truy cập `http://<IP-cua-Raspberry-Pi>:5000` từ trình duyệt trong cùng mạng LAN. Tìm IP bằng `hostname -I`.
+`serve.py` dùng Waitress với **một process**, nhiều thread, giữ một pipeline
+camera/AI/GPIO dùng chung. Cài lại `pip install -r requirements.txt` để có Waitress.
+Database tài khoản tạo trên laptop không đi theo Git. Sau khi clone/pull trên Pi,
+chạy lại hai lệnh `set-user` ở trên và nhập mật khẩu đã chọn cho từng tài khoản.
+Đặt `WEB_HOST=127.0.0.1`, `AUTH_ALLOW_HTTP=false` trong `.env`, kể cả khi `.env` cũ
+đang có `WEB_HOST=0.0.0.0`. Caddy phục vụ HTTPS theo hướng dẫn bên dưới.
 
 Dashboard có:
 
@@ -123,12 +133,108 @@ Dashboard có:
 - **Phun nước**: bật bơm thủ công một đợt (tối đa 5 giây).
 - **DỪNG BƠM**: tắt bơm ngay lập tức.
 
-Máy chủ mặc định nghe trên `0.0.0.0` để thiết bị trong LAN truy cập. **Không chuyển tiếp cổng ra Internet** vì dashboard chưa có đăng nhập và có thể điều khiển bơm nước.
+Truy cập địa chỉ HTTPS đã cấu hình trên Caddy. Cổng 5000 chỉ nghe loopback;
+thiết bị khác truy cập qua cổng 443. Giữ hệ thống trong LAN cho mô hình đồ án.
+
+### Quyền, phiên đăng nhập và chống dò mật khẩu
+
+| Chức năng | `viewer` | `admin` |
+|---|:---:|:---:|
+| Xem camera, ảnh chụp, trạng thái và lịch sử cháy | Có | Có |
+| Điều khiển camera/servo/vòi, bơm và chế độ tự động | Không | Có |
+| Đổi cấu hình, hiệu chuẩn, xóa lịch sử, test Telegram, khởi động lại | Không | Có |
+
+- Backend kiểm tra quyền trước khi gọi phần cứng. Web dùng cookie HttpOnly,
+  Secure, SameSite=Strict và CSRF token cho thao tác thay đổi trạng thái.
+- Mobile dùng bearer token chỉ giữ trong bộ nhớ; mở lại app phải đăng nhập lại.
+  Token không nằm trong URL ảnh/video và không lưu vào AsyncStorage.
+- Phiên mặc định hết hạn sau 3600 giây (`AUTH_SESSION_SECONDS`), không gia hạn bằng
+  polling. Đăng xuất thu hồi phiên; đổi mật khẩu/quyền hoặc xóa tài khoản thu hồi
+  toàn bộ phiên của tài khoản đó. Luồng video đang mở cũng kiểm tra thu hồi phiên.
+- Trong cửa sổ 15 phút: sai 5 lần theo tài khoản hoặc 20 lần theo IP thì chờ 30 giây;
+  tiếp tục sai tăng thời gian chờ tới 300 giây. Trạng thái giới hạn lưu trong SQLite,
+  không mất khi khởi động lại. Không khóa tài khoản vô thời hạn.
+- Mật khẩu băm bằng scrypt; chỉ lưu hash token phiên. Database mặc định
+  `data/auth.sqlite3` được bỏ qua bởi Git, có quyền file 0600 trên Linux. Sao lưu
+  và bảo vệ file này như thông tin bí mật. Không thêm nhật ký thao tác bảo mật.
+
+Quản lý tài khoản qua terminal của máy chủ:
+
+```bash
+python security.py list-users
+python security.py set-user user --role viewer  # đổi mật khẩu/quyền
+python security.py delete-user user
+```
+
+AI và còi/đèn/cảnh báo Telegram hoạt động độc lập với đăng nhập. Đăng xuất không
+tắt pipeline, không gia hạn watchdog và không thay đổi các giới hạn bơm.
+
+### HTTPS trên Raspberry Pi
+
+1. Cài Caddy (`sudo apt install caddy` khi gói có trong apt của máy), rồi chọn
+   một địa chỉ IP tĩnh hoặc hostname phân giải được từ mọi client. Ví dụ
+   `192.168.1.50`; `fire-iot.local` chỉ dùng được nếu Pi thật sự có hostname đó.
+2. Với LAN, thay `{$FIRE_IOT_ADDRESS:fire-iot.local}` trong `deploy/Caddyfile`
+   bằng địa chỉ đã chọn rồi sao chép vào `/etc/caddy/Caddyfile`.
+3. Kiểm tra và nạp cấu hình:
+
+   ```bash
+   sudo caddy validate --config /etc/caddy/Caddyfile
+   sudo systemctl reload caddy
+   ```
+
+4. `tls internal` dùng CA riêng của Caddy. Cài **chứng chỉ CA gốc** của Caddy vào
+   kho tin cậy của từng máy/điện thoại; không sao chép private key. Khi Caddy chạy
+   bằng dịch vụ apt, root certificate thường nằm ở
+   `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`.
+   Xác minh nguồn chứng chỉ trực tiếp trên Pi trước khi cài. Không bỏ qua lỗi TLS.
+5. Trên Android, Expo Go/bản build có thể không tin CA do người dùng cài dù trình
+   duyệt tin. Khi đó dùng chứng chỉ từ CA công cộng hoặc bản build native có cấu
+   hình tin CA phù hợp. iOS cần bật tin cậy đầy đủ cho CA đã cài.
+6. Nếu có tên miền thật và điều kiện cấp chứng chỉ công cộng, dùng
+   `deploy/Caddyfile.public`, thay `{$FIRE_IOT_ADDRESS}` bằng tên miền. Caddy cần
+   điều kiện xác thực tên miền cho cấu hình này. Không dùng `tls internal` trong
+   phương án đó. Chứng chỉ công cộng phù hợp hơn cho Expo Go.
+
+Flask chỉ tin `X-Forwarded-For` và `X-Forwarded-Proto` từ kết nối loopback của
+Caddy; Caddy ghi đè các header đó. `AUTH_TRUST_LOCAL_PROXY=true` là mặc định.
+Firewall chỉ mở cổng truy cập cần thiết; không mở cổng 5000 ra LAN/Internet.
+Caddy có thể dùng cổng 80 để chuyển HTTP sang HTTPS/cấp chứng chỉ công cộng.
+
+Tham khảo: [Flask security](https://flask.palletsprojects.com/en/stable/web-security/),
+[Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
+
+### Chạy thử cục bộ trên laptop
+
+Chỉ khi kiểm thử trên chính máy: đặt `PLATFORM=laptop`, `WEB_HOST=127.0.0.1`,
+`AUTH_ALLOW_HTTP=true` trong môi trường phát triển, tạo tài khoản rồi chạy
+`python web_server.py`. Mở `http://127.0.0.1:5000`. Chế độ này vẫn yêu cầu
+đăng nhập/phân quyền; mobile yêu cầu HTTPS. Đổi `AUTH_ALLOW_HTTP=false` trước
+khi triển khai. `serve.py` từ chối chạy khi bật chế độ HTTP.
+
+### Quyền Telegram
+
+Đặt `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID` trong `.env`. Chỉ cuộc trò chuyện
+có Chat ID trùng cấu hình mới dùng được `/status`, `/photo` (và `/snap`, `/anh`).
+Bot không tự liên kết với người nhắn đầu tiên và không tự sửa `.env`/`config.py`.
+Nếu cấu hình Chat ID nhóm, mọi thành viên gửi lệnh trong nhóm đó đều được phép;
+để chỉ mình bạn truy cập, dùng Chat ID của cuộc trò chuyện riêng.
 
 Chế độ cửa sổ OpenCV cũ vẫn chạy được bằng `python main.py`, nhưng không có điều khiển servo/bơm.
 
 ## API
 
+Mọi endpoint dữ liệu/điều khiển đều yêu cầu phiên hợp lệ. GET/HEAD cho cả hai
+role; POST điều khiển chỉ cho admin. Endpoint công khai: trang đăng nhập,
+static assets và `POST /api/auth/login`.
+
+- `POST /api/auth/login`: JSON `username`, `password`; thêm `client: "mobile"`
+  để nhận bearer token thay cho cookie. Sai thông tin trả 401; bị giới hạn trả
+  429 kèm `Retry-After`. Thông báo sai không tiết lộ tài khoản có tồn tại.
+- `GET /api/auth/me`: tài khoản, role, thời hạn và CSRF token.
+- `POST /api/auth/logout`: thu hồi phiên của cả viewer/admin.
+- API mobile: header `Authorization: Bearer <token>`; web cookie: gửi thêm
+  `X-CSRF-Token` cho POST. Thiếu/hết phiên trả 401; thiếu quyền/CSRF trả 403.
 - `GET /api/status`: trạng thái camera, AI, servo, bơm, chế độ arm, Telegram.
 - `GET /video_feed`: luồng MJPEG.
 - `POST /api/servo` với `{"action": "left" | "right" | "center"}` hoặc `{"action": "set", "angle": 90}`.

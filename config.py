@@ -223,11 +223,17 @@ SHOW_DISPLAY = _env_bool("SHOW_DISPLAY", True)
 DISPLAY_FPS = _env_int("DISPLAY_FPS", 15)
 WINDOW_NAME = _env_str("WINDOW_NAME", "Hệ thống nhận diện lửa - IoT")
 
-WEB_HOST = _env_str("WEB_HOST", "0.0.0.0")
+WEB_HOST = _env_str("WEB_HOST", "127.0.0.1")
 WEB_PORT = _env_int("WEB_PORT", 5000)
 WEB_STREAM_FPS = _env_int("WEB_STREAM_FPS", 12)
 WEB_JPEG_QUALITY = _env_int("WEB_JPEG_QUALITY", 80)
 CORS_ALLOWED_ORIGINS = _env_str("CORS_ALLOWED_ORIGINS", "")
+
+# HTTPS terminates at a local reverse proxy. HTTP is a local development opt-in.
+AUTH_DB_PATH = _env_str("AUTH_DB_PATH", os.path.join(_BASE_DIR, "data", "auth.sqlite3"))
+AUTH_SESSION_SECONDS = max(60, _env_int("AUTH_SESSION_SECONDS", 3600))
+AUTH_ALLOW_HTTP = _env_bool("AUTH_ALLOW_HTTP", False)
+AUTH_TRUST_LOCAL_PROXY = _env_bool("AUTH_TRUST_LOCAL_PROXY", True)
 
 # ==============================================================================
 # 7. CƠ CẤU CHẤP HÀNH: SERVO & BƠM NƯỚC (ACTUATORS)

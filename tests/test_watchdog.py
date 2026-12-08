@@ -119,13 +119,14 @@ def test_platform_detection_reads_raspberry_pi_device_tree(monkeypatch):
     assert config._detect_platform() == "pi"
 
 
-def test_cors_only_allows_configured_origins(monkeypatch):
+def test_cors_only_allows_configured_origins(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CORS_ALLOWED_ORIGINS", "https://app.example")
-    app = web_server.create_app(monitor=object())
+    from security import AuthStore
+    app = web_server.create_app(monitor=object(), auth_store=AuthStore(tmp_path / "auth.sqlite3"))
     client = app.test_client()
 
-    allowed = client.get("/missing", headers={"Origin": "https://app.example"})
-    denied = client.get("/missing", headers={"Origin": "https://other.example"})
+    allowed = client.get("/missing", base_url="https://localhost", headers={"Origin": "https://app.example"})
+    denied = client.get("/missing", base_url="https://localhost", headers={"Origin": "https://other.example"})
 
     assert allowed.headers.get("Access-Control-Allow-Origin") == "https://app.example"
     assert "Access-Control-Allow-Origin" not in denied.headers

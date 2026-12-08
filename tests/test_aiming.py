@@ -126,12 +126,12 @@ def test_save_load_and_invalid_save_is_atomic(rig):
     assert NozzleController(c.path).calibration.ready
 
 
-def test_room_settings_can_be_saved_before_image_corners(tmp_path, monkeypatch):
+def test_room_settings_can_be_saved_before_image_corners(tmp_path, monkeypatch, admin_client):
     monkeypatch.setattr(config, "PLATFORM", "laptop")
     monkeypatch.setattr(config, "NOZZLE_CALIBRATION_PATH", str(tmp_path / "room.json"))
     monkeypatch.setattr(web_server.FireMonitor, "start", lambda self: None)
     monitor = web_server.FireMonitor()
-    client = web_server.create_app(monitor).test_client()
+    client = admin_client(monitor)
     response = client.post("/api/nozzle", json={"action": "configure", "calibration": {
         "length_cm": 30, "width_cm": 11, "camera_height_cm": 36}})
     assert response.status_code == 200, response.get_json()
@@ -144,12 +144,12 @@ def test_room_settings_can_be_saved_before_image_corners(tmp_path, monkeypatch):
         reloaded.calibration.image_to_floor(.5, .5)
 
 
-def test_room_settings_update_saved_geometry_without_replacing_corners(rig, monkeypatch):
+def test_room_settings_update_saved_geometry_without_replacing_corners(rig, monkeypatch, admin_client):
     c, servo, pump, _ = rig
     monkeypatch.setattr(web_server.FireMonitor, "start", lambda self: None)
     monitor = web_server.FireMonitor()
     monitor._nozzle, monitor._servo, monitor._pump = c, servo, pump
-    client = web_server.create_app(monitor).test_client()
+    client = admin_client(monitor)
     response = client.post("/api/nozzle", json={"action": "configure", "calibration": {
         "length_cm": 30, "width_cm": 11, "corners": []}})
     assert response.status_code == 200, response.get_json()
@@ -158,13 +158,13 @@ def test_room_settings_update_saved_geometry_without_replacing_corners(rig, monk
     assert NozzleController(c.path).calibration.ready
 
 
-def test_measurement_changes_apply_to_next_aim_without_restart(rig, monkeypatch):
+def test_measurement_changes_apply_to_next_aim_without_restart(rig, monkeypatch, admin_client):
     c, servo, pump, _ = rig
     monkeypatch.setattr(web_server.FireMonitor, "start", lambda self: None)
     monitor = web_server.FireMonitor()
     monitor._nozzle, monitor._servo, monitor._pump = c, servo, pump
     monitor._state["frame_size"] = [640, 480]
-    client = web_server.create_app(monitor).test_client()
+    client = admin_client(monitor)
     measurements = dict(length_cm=28, width_cm=18, camera_x_cm=14,
                         camera_y_cm=9, camera_height_cm=36, nozzle_x_cm=14,
                         nozzle_y_cm=9, nozzle_height_cm=31, target_height_cm=0)
@@ -260,14 +260,14 @@ def test_nan_and_partial_servo_targets_do_not_move(rig):
         assert servo.get_state() == old
 
 
-def test_nozzle_http_controls_and_polling_preserve_watchdog(rig, monkeypatch):
+def test_nozzle_http_controls_and_polling_preserve_watchdog(rig, monkeypatch, admin_client):
     c, servo, pump, _ = rig
     monkeypatch.setattr(web_server.FireMonitor, "start", lambda self: None)
     monitor = web_server.FireMonitor()
     monitor._nozzle, monitor._servo, monitor._pump = c, servo, pump
     monitor._state["frame_size"] = [640,480]
     monitor._last_control_at = 1
-    client = web_server.create_app(monitor).test_client()
+    client = admin_client(monitor)
     assert client.get("/api/status").status_code == 200
     assert monitor._last_control_at == 1
     assert client.post("/api/pump", json={"action":"on"}).status_code == 400
